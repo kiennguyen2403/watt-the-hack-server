@@ -1,0 +1,23 @@
+# Real secrets - never commit
+infra/k8s/02-secrets.yaml
+*.env
+.env*
+env.ps1
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# Local build context
+engine-public-copy/
+
+# OS
+.DS_Store
+Thumbs.db

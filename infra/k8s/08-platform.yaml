@@ -1,0 +1,260 @@
+# ============================================================
+# Platform Application — Gateway, Build Worker, Eval Worker
+# ============================================================
+
+# ── FastAPI Gateway ───────────────────────────────────────────────────────────
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: eval-gateway
+  namespace: eval-platform
+  labels:
+    app: eval-gateway
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: eval-gateway
+  template:
+    metadata:
+      labels:
+        app: eval-gateway
+    spec:
+      serviceAccountName: eval-gateway-sa
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        runAsGroup: 10000
+      volumes:
+        - name: tmp-volume
+          emptyDir: {}
+      containers:
+        - name: gateway
+          image: australia-southeast2-docker.pkg.dev/watt-the-hack-497202/wth/eval-platform:latest
+          imagePullPolicy: Always
+          command: ["uvicorn", "eval_platform.api.gateway:app",
+                    "--host", "0.0.0.0", "--port", "8000",
+                    "--workers", "1", "--log-level", "info"]
+          ports:
+            - containerPort: 8000
+              name: http
+          envFrom:
+            - configMapRef:
+                name: eval-platform-config
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: url
+            - name: RABBITMQ_URL
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-secret
+                  key: url
+          volumeMounts:
+            - name: tmp-volume
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "1"
+              memory: "256Mi"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: eval-gateway
+  namespace: eval-platform
+  labels:
+    app: eval-gateway
+spec:
+  selector:
+    app: eval-gateway
+  ports:
+    - port: 80
+      targetPort: 8000
+      name: http
+
+---
+# ── Build Worker ──────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: build-worker
+  namespace: eval-platform
+  labels:
+    app: build-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: build-worker
+  template:
+    metadata:
+      labels:
+        app: build-worker
+    spec:
+      serviceAccountName: worker-sa
+      automountServiceAccountToken: true   # needs K8s API to create Jobs
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        runAsGroup: 10000
+      volumes:
+        - name: tmp-volume
+          emptyDir: {}
+      containers:
+        - name: build-worker
+          image: australia-southeast2-docker.pkg.dev/watt-the-hack-497202/wth/eval-platform:latest
+          imagePullPolicy: Always
+          command: ["python", "-m", "eval_platform.workers.build_worker"]
+          envFrom:
+            - configMapRef:
+                name: eval-platform-config
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: url
+            - name: RABBITMQ_URL
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-secret
+                  key: url
+          volumeMounts:
+            - name: tmp-volume
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "1"
+              memory: "256Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+
+---
+# ── Eval Worker ───────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: eval-worker
+  namespace: eval-platform
+  labels:
+    app: eval-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: eval-worker
+  template:
+    metadata:
+      labels:
+        app: eval-worker
+    spec:
+      serviceAccountName: worker-sa
+      automountServiceAccountToken: true   # needs K8s API to create Jobs
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        runAsGroup: 10000
+      volumes:
+        - name: tmp-volume
+          emptyDir: {}
+      containers:
+        - name: eval-worker
+          image: australia-southeast2-docker.pkg.dev/watt-the-hack-497202/wth/eval-platform:latest
+          imagePullPolicy: Always
+          command: ["python", "-m", "eval_platform.workers.eval_worker"]
+          envFrom:
+            - configMapRef:
+                name: eval-platform-config
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: url
+            - name: RABBITMQ_URL
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-secret
+                  key: url
+          volumeMounts:
+            - name: tmp-volume
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "1"
+              memory: "256Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+
+---
+# ── Ingress — exposes the gateway externally ─────────────────────────────────
+# Requires an Ingress controller (nginx-ingress or Traefik).
+# Apply TLS via cert-manager (Let's Encrypt) in production.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: eval-gateway-ingress
+  namespace: eval-platform
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "110m"   # allow 100MB ZIP uploads
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "120"
+    # cert-manager.io/cluster-issuer: "letsencrypt-prod"   # uncomment for TLS
+spec:
+  ingressClassName: nginx
+  # TLS is terminated at Cloudflare (eval.eliascorp.org is proxied), so no
+  # origin cert is required here. Uncomment + use cert-manager only if you stop
+  # proxying through Cloudflare.
+  # tls:
+  #   - hosts:
+  #       - eval.eliascorp.org
+  #     secretName: eval-gateway-tls
+  rules:
+    - host: eval.eliascorp.org
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: eval-gateway
+                port:
+                  number: 80

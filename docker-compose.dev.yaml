@@ -1,0 +1,73 @@
+version: "3.9"
+
+# ============================================================
+# Local Development — docker-compose
+# ============================================================
+# Starts all infrastructure services locally.
+# Platform code (gateway, workers) runs on the host machine.
+#
+# Usage:
+#   docker compose -f docker-compose.dev.yaml up -d
+#   # then in separate terminals:
+#   uvicorn eval_platform.api.gateway:app --reload --port 8000
+#   python -m eval_platform.workers.build_worker
+#   python -m eval_platform.workers.eval_worker
+#
+# For full K8s-like isolation, use: infra/k8s/ manifests instead.
+# ============================================================
+
+services:
+
+  # ── PostgreSQL ────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: eval-postgres
+    environment:
+      POSTGRES_DB:       evaldb
+      POSTGRES_USER:     eval
+      POSTGRES_PASSWORD: devpassword
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/initdb:/docker-entrypoint-initdb.d   # mount schema SQL
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "eval", "-d", "evaldb"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ── RabbitMQ ──────────────────────────────────────────────
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: eval-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: eval
+      RABBITMQ_DEFAULT_PASS: devpassword
+    ports:
+      - "5672:5672"     # AMQP
+      - "15672:15672"   # Management UI → http://localhost:15672
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+      - ./infra/k8s/03-configmaps.yaml:/etc/rabbitmq/definitions.json:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+  # ── Container Registry ────────────────────────────────────
+  registry:
+    image: registry:2.8
+    container_name: eval-registry
+    ports:
+      - "5000:5000"
+    environment:
+      REGISTRY_STORAGE_DELETE_ENABLED: "true"
+    volumes:
+      - registry_data:/var/lib/registry
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
+  registry_data:

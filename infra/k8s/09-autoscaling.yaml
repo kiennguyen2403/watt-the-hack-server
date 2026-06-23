@@ -1,0 +1,107 @@
+# ============================================================
+# Autoscaling — KEDA ScaledObjects (queue-driven)
+# ============================================================
+# Prerequisites:
+#   helm repo add kedacore https://kedacore.github.io/charts
+#   helm install keda kedacore/keda --namespace keda --create-namespace
+#
+# KEDA watches the RabbitMQ queue lengths and scales worker Deployments
+# up/down automatically. No manual replica adjustments needed.
+
+---
+# Build worker: scale by submission.build queue depth
+# 1 replica per 3 pending build messages, min 1, max 5
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: build-worker-scaler
+  namespace: eval-platform
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: build-worker
+  minReplicaCount: 1
+  maxReplicaCount: 5
+  cooldownPeriod:  60    # seconds to wait after scale-down
+  pollingInterval: 15    # check queue every 15s
+  triggers:
+    - type: rabbitmq
+      metadata:
+        protocol:   amqp
+        queueName:  submission.build
+        mode:       QueueLength
+        value:      "3"    # 1 new replica per 3 queued messages
+      authenticationRef:
+        name: keda-rabbitmq-auth
+
+---
+# Eval worker: scale by submission.evaluate queue depth
+# 1 replica per 5 pending eval messages, min 1, max 10
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: eval-worker-scaler
+  namespace: eval-platform
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: eval-worker
+  minReplicaCount: 1
+  maxReplicaCount: 10
+  cooldownPeriod:  120
+  pollingInterval: 15
+  triggers:
+    - type: rabbitmq
+      metadata:
+        protocol:   amqp
+        queueName:  submission.evaluate
+        mode:       QueueLength
+        value:      "5"
+      authenticationRef:
+        name: keda-rabbitmq-auth
+
+---
+# TriggerAuthentication — injects RabbitMQ creds into KEDA
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: keda-rabbitmq-auth
+  namespace: eval-platform
+spec:
+  secretTargetRef:
+    - parameter: host
+      name: rabbitmq-secret
+      key: url
+
+---
+# ============================================================
+# PodDisruptionBudgets — keep at least 1 replica up during
+# rolling updates / node drains
+# ============================================================
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gateway-pdb
+  namespace: eval-platform
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: eval-gateway
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: rabbitmq-pdb
+  namespace: eval-platform
+spec:
+  minAvailable: 2   # 3-node cluster — quorum requires 2 alive
+  selector:
+    matchLabels:
+      app: rabbitmq
+

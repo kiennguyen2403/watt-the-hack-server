@@ -1,0 +1,50 @@
+# One-shot Job that copies the base image from Artifact Registry into the
+# in-cluster registry (which Kaniko pulls FROM via BASE_IMAGE_CPU).
+#
+# Usage (see ../../instructions.md Section 2 Step 3 - Option A):
+#   1. Create or refresh the GCP access-token Secret (1 h TTL, so re-run
+#      before every deploy):
+#        kubectl create secret generic crane-gcp-token --namespace eval-platform `
+#          --from-literal=token=(gcloud auth print-access-token) `
+#          --dry-run=client -o yaml | kubectl apply -f -
+#   2. kubectl delete job copy-base-image -n eval-platform --ignore-not-found
+#   3. kubectl apply -f infra/k8s/copy-base.yaml
+#   4. kubectl wait --for=condition=complete job/copy-base-image -n eval-platform --timeout=300s
+#
+# This YAML carries no credentials. The access token lives only in the
+# Kubernetes Secret, which never touches the repo. Rotate by re-running
+# step 1; nothing here needs to change.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: copy-base-image
+  namespace: eval-platform
+spec:
+  template:
+    metadata:
+      labels:
+        app: build-worker
+    spec:
+      containers:
+      - name: crane
+        image: gcr.io/go-containerregistry/crane:debug
+        env:
+        - name: CRANE_USERNAME
+          value: "oauth2accesstoken"
+        - name: CRANE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: crane-gcp-token
+              key: token
+        command:
+        - sh
+        - -c
+        - crane auth login australia-southeast2-docker.pkg.dev -u $CRANE_USERNAME -p $CRANE_PASSWORD && crane copy --insecure australia-southeast2-docker.pkg.dev/watt-the-hack-497202/wth/competition/python-cpu:2026 registry.eval-platform.svc.cluster.local:5000/competition/python-cpu:2026
+        resources:
+          requests:
+            cpu: "500m"
+            memory: "512Mi"
+          limits:
+            cpu: "1"
+            memory: "1Gi"
+      restartPolicy: Never

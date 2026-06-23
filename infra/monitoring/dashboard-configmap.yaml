@@ -1,0 +1,161 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: eval-platform-dashboard
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+data:
+  eval-platform.json: |
+    {
+      "title": "Eval Platform — Operator Dashboard",
+      "uid": "eval-platform-ops",
+      "tags": ["eval-platform"],
+      "timezone": "browser",
+      "refresh": "15s",
+      "time": { "from": "now-1h", "to": "now" },
+      "panels": [
+
+        {
+          "id": 1, "type": "row", "title": "System Health", "gridPos": {"h":1,"w":24,"x":0,"y":0}, "collapsed": false
+        },
+        {
+          "id": 2, "type": "stat", "title": "Gateway Up",
+          "gridPos": {"h":3,"w":4,"x":0,"y":1},
+          "options": {"reduceOptions": {"calcs": ["last"]}, "colorMode": "background", "graphMode": "none", "orientation": "auto"},
+          "fieldConfig": {"defaults": {"mappings": [{"type":"value","options":{"1":{"text":"UP","color":"green"}}}, {"type":"special","options":{"match":"null","result":{"text":"DOWN","color":"red"}}}], "thresholds": {"mode":"absolute","steps": [{"color":"red","value":null},{"color":"green","value":1}]}}},
+          "targets": [{"expr": "up{job=\"eval-gateway\"}", "legendFormat": "", "datasource": {"type":"prometheus","uid":"prometheus"}}],
+          "datasource": {"type":"prometheus","uid":"prometheus"}
+        },
+        {
+          "id": 3, "type": "stat", "title": "Build Worker Restarts (1h)",
+          "gridPos": {"h":3,"w":4,"x":4,"y":1},
+          "options": {"reduceOptions": {"calcs": ["last"]}, "colorMode": "background", "graphMode": "none"},
+          "fieldConfig": {"defaults": {"thresholds": {"mode":"absolute","steps":[{"color":"green","value":null},{"color":"yellow","value":1},{"color":"red","value":3}]}}},
+          "targets": [{"expr": "increase(kube_pod_container_status_restarts_total{namespace=\"eval-platform\",container=\"build-worker\"}[1h])", "legendFormat": "", "datasource": {"type":"prometheus","uid":"prometheus"}}],
+          "datasource": {"type":"prometheus","uid":"prometheus"}
+        },
+        {
+          "id": 4, "type": "stat", "title": "Eval Worker Restarts (1h)",
+          "gridPos": {"h":3,"w":4,"x":8,"y":1},
+          "options": {"reduceOptions": {"calcs": ["last"]}, "colorMode": "background", "graphMode": "none"},
+          "fieldConfig": {"defaults": {"thresholds": {"mode":"absolute","steps":[{"color":"green","value":null},{"color":"yellow","value":1},{"color":"red","value":3}]}}},
+          "targets": [{"expr": "increase(kube_pod_container_status_restarts_total{namespace=\"eval-platform\",container=\"eval-worker\"}[1h])", "legendFormat": "", "datasource": {"type":"prometheus","uid":"prometheus"}}],
+          "datasource": {"type":"prometheus","uid":"prometheus"}
+        },
+        {
+          "id": 5, "type": "stat", "title": "Active Eval Jobs",
+          "gridPos": {"h":3,"w":4,"x":12,"y":1},
+          "options": {"reduceOptions": {"calcs": ["last"]}, "colorMode": "background", "graphMode": "none"},
+          "fieldConfig": {"defaults": {"thresholds": {"mode":"absolute","steps":[{"color":"green","value":null},{"color":"yellow","value":2},{"color":"red","value":5}]}}},
+          "targets": [{"expr": "kube_job_status_active{namespace=\"eval-jobs\"}", "legendFormat": "{{job_name}}", "datasource": {"type":"prometheus","uid":"prometheus"}}],
+          "datasource": {"type":"prometheus","uid":"prometheus"}
+        },
+        {
+          "id": 6, "type": "stat", "title": "Gateway RPS",
+          "gridPos": {"h":3,"w":4,"x":16,"y":1},
+          "options": {"reduceOptions": {"calcs": ["last"]}, "colorMode": "value", "graphMode": "area"},
+          "fieldConfig": {"defaults": {"unit": "reqps", "thresholds": {"mode":"absolute","steps":[{"color":"green","value":null}]}}},
+          "targets": [{"expr": "sum(rate(eval_http_requests_total[1m]))", "legendFormat": "req/s", "datasource": {"type":"prometheus","uid":"prometheus"}}],
+          "datasource": {"type":"prometheus","uid":"prometheus"}
+        },
+        {
+          "id": 7, "type": "stat", "title": "Submissions Received (1h)",
+          "gridPos": {"h":3,"w":4,"x":20,"y":1},
+          "options": {"reduceOptions": {"calcs": ["last"]}, "colorMode": "value", "graphMode": "area"},
+          "fieldConfig": {"defaults": {"thresholds": {"mode":"absolute","steps":[{"color":"blue","value":null}]}}},
+          "targets": [{"expr": "increase(eval_submissions_received_total[1h])", "legendFormat": "", "datasource": {"type":"prometheus","uid":"prometheus"}}],
+          "datasource": {"type":"prometheus","uid":"prometheus"}
+        },
+
+        {
+          "id": 10, "type": "row", "title": "Submission Pipeline", "gridPos": {"h":1,"w":24,"x":0,"y":4}, "collapsed": false
+        },
+        {
+          "id": 11, "type": "piechart", "title": "Submissions by Status (current)",
+          "gridPos": {"h":8,"w":8,"x":0,"y":5},
+          "options": {"pieType": "pie", "legend": {"displayMode": "table", "placement": "right", "values": ["value", "percent"]}},
+          "targets": [{"expr": "eval_submissions_by_status", "legendFormat": "{{status}}", "datasource": {"type":"prometheus","uid":"prometheus"}}],
+          "datasource": {"type":"prometheus","uid":"prometheus"}
+        },
+        {
+          "id": 12, "type": "timeseries", "title": "Submissions Received / min",
+          "gridPos": {"h":8,"w":16,"x":8,"y":5},
+          "options": {"tooltip": {"mode": "multi"}, "legend": {"displayMode": "list", "placement": "bottom"}},
+          "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 2}}},
+          "targets": [
+            {"expr": "rate(eval_submissions_received_total[2m]) * 60", "legendFormat": "accepted / min", "datasource": {"type":"prometheus","uid":"prometheus"}},
+            {"expr": "rate(eval_submissions_rejected_total[2m]) * 60", "legendFormat": "rejected / min", "datasource": {"type":"prometheus","uid":"prometheus"}}
+          ],
+          "datasource": {"type":"prometheus","uid":"prometheus"}
+        },
+
+        {
+          "id": 20, "type": "row", "title": "Gateway Performance", "gridPos": {"h":1,"w":24,"x":0,"y":13}, "collapsed": false
+        },
+        {
+          "id": 21, "type": "timeseries", "title": "Request Latency (p50 / p95)",
+          "gridPos": {"h":7,"w":12,"x":0,"y":14},
+          "fieldConfig": {"defaults": {"unit": "s", "custom": {"lineWidth": 2}}},
+          "targets": [
+            {"expr": "histogram_quantile(0.5,  sum(rate(eval_http_duration_seconds_bucket[2m])) by (le, path))", "legendFormat": "p50 {{path}}", "datasource": {"type":"prometheus","uid":"prometheus"}},
+            {"expr": "histogram_quantile(0.95, sum(rate(eval_http_duration_seconds_bucket[2m])) by (le, path))", "legendFormat": "p95 {{path}}", "datasource": {"type":"prometheus","uid":"prometheus"}}
+          ],
+          "datasource": {"type":"prometheus","uid":"prometheus"}
+        },
+        {
+          "id": 22, "type": "timeseries", "title": "HTTP Status Codes",
+          "gridPos": {"h":7,"w":12,"x":12,"y":14},
+          "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"lineWidth": 2}}},
+          "targets": [
+            {"expr": "sum(rate(eval_http_requests_total[2m])) by (status_code)", "legendFormat": "HTTP {{status_code}}", "datasource": {"type":"prometheus","uid":"prometheus"}}
+          ],
+          "datasource": {"type":"prometheus","uid":"prometheus"}
+        },
+
+        {
+          "id": 30, "type": "row", "title": "Pod Resources", "gridPos": {"h":1,"w":24,"x":0,"y":21}, "collapsed": false
+        },
+        {
+          "id": 31, "type": "timeseries", "title": "CPU Usage — eval-platform pods",
+          "gridPos": {"h":7,"w":12,"x":0,"y":22},
+          "fieldConfig": {"defaults": {"unit": "cores", "custom": {"lineWidth": 1}}},
+          "targets": [
+            {"expr": "sum(rate(container_cpu_usage_seconds_total{namespace=\"eval-platform\",container!=\"\"}[2m])) by (pod)", "legendFormat": "{{pod}}", "datasource": {"type":"prometheus","uid":"prometheus"}}
+          ],
+          "datasource": {"type":"prometheus","uid":"prometheus"}
+        },
+        {
+          "id": 32, "type": "timeseries", "title": "Memory Usage — eval-platform pods",
+          "gridPos": {"h":7,"w":12,"x":12,"y":22},
+          "fieldConfig": {"defaults": {"unit": "bytes", "custom": {"lineWidth": 1}}},
+          "targets": [
+            {"expr": "sum(container_memory_working_set_bytes{namespace=\"eval-platform\",container!=\"\"}) by (pod)", "legendFormat": "{{pod}}", "datasource": {"type":"prometheus","uid":"prometheus"}}
+          ],
+          "datasource": {"type":"prometheus","uid":"prometheus"}
+        },
+
+        {
+          "id": 40, "type": "row", "title": "RabbitMQ Queues", "gridPos": {"h":1,"w":24,"x":0,"y":29}, "collapsed": false
+        },
+        {
+          "id": 41, "type": "timeseries", "title": "Queue Depth",
+          "gridPos": {"h":7,"w":12,"x":0,"y":30},
+          "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 2}}},
+          "targets": [
+            {"expr": "rabbitmq_queue_messages{namespace=\"eval-platform\"}", "legendFormat": "{{queue}}", "datasource": {"type":"prometheus","uid":"prometheus"}}
+          ],
+          "datasource": {"type":"prometheus","uid":"prometheus"}
+        },
+        {
+          "id": 42, "type": "timeseries", "title": "Queue Consumers",
+          "gridPos": {"h":7,"w":12,"x":12,"y":30},
+          "fieldConfig": {"defaults": {"unit": "short", "custom": {"lineWidth": 2}}},
+          "targets": [
+            {"expr": "rabbitmq_queue_consumers{namespace=\"eval-platform\"}", "legendFormat": "{{queue}}", "datasource": {"type":"prometheus","uid":"prometheus"}}
+          ],
+          "datasource": {"type":"prometheus","uid":"prometheus"}
+        }
+      ],
+      "schemaVersion": 38
+    }

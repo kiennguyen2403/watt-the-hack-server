@@ -1,0 +1,126 @@
+# ============================================================
+# RBAC — Service Accounts, Roles, RoleBindings
+# ============================================================
+# Three service accounts:
+#   eval-gateway-sa  — API gateway (no K8s API access needed)
+#   worker-sa        — build + eval workers (create/watch Jobs in eval-jobs)
+#   eval-job-sa      — eval Job pods (no K8s API access)
+
+# ── Service Accounts ─────────────────────────────────────────────────────────
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: eval-gateway-sa
+  namespace: eval-platform
+automountServiceAccountToken: false   # gateway needs no K8s API
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: worker-sa
+  namespace: eval-platform
+automountServiceAccountToken: true    # workers call the K8s API to manage Jobs
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: eval-job-sa
+  namespace: eval-jobs
+automountServiceAccountToken: false   # eval pods must NOT access K8s API
+
+# ── Role in eval-jobs: what workers can do ────────────────────────────────────
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: job-manager
+  namespace: eval-jobs
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete", "patch"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: worker-job-manager
+  namespace: eval-jobs
+subjects:
+  - kind: ServiceAccount
+    name: worker-sa
+    namespace: eval-platform
+roleRef:
+  kind: Role
+  name: job-manager
+  apiGroup: rbac.authorization.k8s.io
+
+# ── Role in eval-platform: workers can read their own secrets ─────────────────
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: worker-config-reader
+  namespace: eval-platform
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps", "secrets"]
+    verbs: ["get"]
+    resourceNames:
+      - "eval-platform-config"
+      - "rabbitmq-secret"
+      - "postgres-secret"
+      - "registry-secret"
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: worker-config-reader
+  namespace: eval-platform
+subjects:
+  - kind: ServiceAccount
+    name: worker-sa
+    namespace: eval-platform
+roleRef:
+  kind: Role
+  name: worker-config-reader
+  apiGroup: rbac.authorization.k8s.io
+
+# ── Role in eval-platform: workers can manage jobs (Kaniko) ───────────────────
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: job-manager-platform
+  namespace: eval-platform
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete", "patch"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: worker-job-manager-platform
+  namespace: eval-platform
+subjects:
+  - kind: ServiceAccount
+    name: worker-sa
+    namespace: eval-platform
+roleRef:
+  kind: Role
+  name: job-manager-platform
+  apiGroup: rbac.authorization.k8s.io
+

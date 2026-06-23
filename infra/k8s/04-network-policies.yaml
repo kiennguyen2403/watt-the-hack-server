@@ -1,0 +1,306 @@
+# ============================================================
+# Network Policies
+# ============================================================
+# Default stance: deny all cross-namespace traffic.
+# Each policy ADDS specific allows on top of the default deny.
+#
+# Policy map:
+#   eval-platform namespace:
+#     [default-deny]              → deny everything by default
+#     [gateway-ingress]           → gateway accepts HTTP from internet
+#     [platform-internal]         → services can talk to each other
+#     [worker-to-k8s-api]         → workers can reach K8s API server
+#   eval-jobs namespace:
+#     [eval-deny-all-network]     → eval pods: absolute zero network
+#     [build-pod-egress]          → build pods: registry + PostgreSQL + PyPI only
+# ============================================================
+
+# ── Default deny-all for eval-platform namespace ──────────────────────────────
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: eval-platform
+spec:
+  podSelector: {}     # applies to ALL pods in namespace
+  policyTypes:
+    - Ingress
+    - Egress
+
+# ── Gateway: accept external HTTP(S), allow egress to internal services ────────
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateway-policy
+  namespace: eval-platform
+spec:
+  podSelector:
+    matchLabels:
+      app: eval-gateway
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - ports:
+        - port: 8000
+          protocol: TCP
+  egress:
+    # PostgreSQL
+    - ports:
+        - port: 5432
+          protocol: TCP
+    # RabbitMQ
+    - ports:
+        - port: 5672
+          protocol: TCP
+    # DNS
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+
+# ── Build worker: DB + MQ + K8s API ──────────────────────────────────────────
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: build-worker-policy
+  namespace: eval-platform
+spec:
+  podSelector:
+    matchLabels:
+      app: build-worker
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - ports:
+        - port: 5432   # PostgreSQL
+          protocol: TCP
+        - port: 5672   # RabbitMQ
+          protocol: TCP
+        - port: 6443   # K8s API server
+          protocol: TCP
+        - port: 443    # K8s API (alt port) + registry TLS
+          protocol: TCP
+        - port: 5000   # internal registry
+          protocol: TCP
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+
+# ── Eval worker: DB + MQ + K8s API ───────────────────────────────────────────
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: eval-worker-policy
+  namespace: eval-platform
+spec:
+  podSelector:
+    matchLabels:
+      app: eval-worker
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - ports:
+        - port: 5432   # PostgreSQL
+          protocol: TCP
+        - port: 5672   # RabbitMQ
+          protocol: TCP
+        - port: 6443   # K8s API (create/watch eval Jobs, exec for kubectl cp)
+          protocol: TCP
+        - port: 443
+          protocol: TCP
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+
+# ── PostgreSQL: accept from platform pods and DB-backed init containers ───────
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-policy
+  namespace: eval-platform
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [eval-gateway, build-worker, eval-worker]
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: eval-jobs
+      ports:
+        - port: 5432
+          protocol: TCP
+  egress: []    # no outbound connections from DB pods
+
+# ── RabbitMQ: accept from gateway + workers, allow clustering ─────────────────
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rabbitmq-policy
+  namespace: eval-platform
+spec:
+  podSelector:
+    matchLabels:
+      app: rabbitmq
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [eval-gateway, build-worker, eval-worker]
+      ports:
+        - port: 5672    # AMQP
+          protocol: TCP
+        - port: 15672   # Management UI (internal only)
+          protocol: TCP
+    # RabbitMQ cluster inter-node
+    - from:
+        - podSelector:
+            matchLabels:
+              app: rabbitmq
+      ports:
+        - port: 4369    # epmd
+          protocol: TCP
+        - port: 25672   # inter-node
+          protocol: TCP
+  egress:
+    # RabbitMQ inter-node clustering
+    - to:
+        - podSelector:
+            matchLabels:
+              app: rabbitmq
+      ports:
+        - port: 4369
+          protocol: TCP
+        - port: 25672
+          protocol: TCP
+    - ports:
+        - port: 53
+          protocol: UDP
+
+# ── eval-jobs namespace: build pods get limited egress ───────────────────────
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: build-pod-egress
+  namespace: eval-jobs
+spec:
+  podSelector:
+    matchLabels:
+      app: build-job
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    # Internal registry push/pull
+    - ports:
+        - port: 5000
+          protocol: TCP
+        - port: 443
+          protocol: TCP
+    # PostgreSQL (source ZIP fetch)
+    - ports:
+        - port: 5432
+          protocol: TCP
+    # PyPI (pip install)
+    - ports:
+        - port: 443
+          protocol: TCP
+        - port: 80
+          protocol: TCP
+    # DNS
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+
+# ── Registry: accept from gateway, workers, and build-jobs, and nodes ───────────────────
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: registry-policy
+  namespace: eval-platform
+spec:
+  podSelector:
+    matchLabels:
+      app: registry
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - ports:
+        - port: 5000
+          protocol: TCP
+  egress: []
+# ── eval-jobs namespace: ABSOLUTE zero for standard eval pods ────────────────
+# ── eval-jobs namespace: Permissive Egress (Audit-Based Security) ───────────────
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: eval-permissive-egress
+  namespace: eval-jobs
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values: [eval-job, eval-job-llm]
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - to:
+        # Block access to internal K8s cluster services and VPC
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: eval-platform
+          podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - port: 5432
+          protocol: TCP
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP

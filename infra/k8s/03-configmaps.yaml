@@ -1,0 +1,278 @@
+# ============================================================
+# ConfigMaps — non-secret configuration
+# ============================================================
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: eval-platform-config
+  namespace: eval-platform
+data:
+  # ── Throttle settings ──────────────────────────────────────
+  SUBMISSION_COOLDOWN_S:    "90"   # 90s between submissions, per team (shared across all members)
+  MAX_DAILY_SUBMISSIONS:    "50"
+  MAX_INFLIGHT_SUBMISSIONS: "2"
+  MAX_ZIP_BYTES:            "104857600"   # 100 MB
+
+  # ── Registry ───────────────────────────────────────────────
+  # Two-registry split:
+  #   REGISTRY_HOST  (Artifact Registry) — where Kaniko PUSHES env images and where
+  #                  the platform image lives. eval-jobs pull env images from here.
+  #   BASE_IMAGE_*   (in-cluster registry, PVC-backed) — what Kaniko uses as the
+  #                  FROM base for the env image. Updated via copy-base.yaml or
+  #                  port-forward + docker push (see ../../instructions.md §2).
+  REGISTRY_HOST:          "australia-southeast2-docker.pkg.dev/watt-the-hack-497202/wth"
+  BASE_IMAGE_CPU:         "registry.eval-platform.svc.cluster.local:5000/competition/python-cpu:2026"
+  BASE_IMAGE_CUDA:        "registry.eval-platform.svc.cluster.local:5000/competition/python-cuda:2026"
+  KANIKO_IMAGE:           "gcr.io/kaniko-project/executor:v1.23.0"
+  KANIKO_SERVICE_ACCOUNT: ""       # set to "kaniko-sa" on AWS (patched by aws-deploy.sh)
+  REGISTRY_INSECURE:      "true"   # set to "false" on AWS ECR (patched by aws-deploy.sh)
+  PLATFORM_IMAGE:         "australia-southeast2-docker.pkg.dev/watt-the-hack-497202/wth/eval-platform:latest"
+
+  # ── Kubernetes ─────────────────────────────────────────────
+  K8S_NAMESPACE:    "eval-jobs"
+  EVAL_TIMEOUT:     "900"     # 15 min
+  BUILD_TIMEOUT:    "600"     # 10 min
+
+  # ── Evaluation ─────────────────────────────────────────────
+  # Comma-separated list of scenario IDs — one eval job per entry.
+  # Single entry = same behaviour as before.
+  SCENARIO_IDS:    "duck_curve"
+
+---
+# PostgreSQL init script — creates database, user, and schema
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init-scripts
+  namespace: eval-platform
+data:
+  01-init.sql: |
+    CREATE USER eval WITH PASSWORD 'CHANGE_ME';
+    CREATE DATABASE evaldb OWNER eval;
+    \connect evaldb
+    CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+  02-schema.sql: |
+    \connect evaldb
+
+    CREATE TABLE IF NOT EXISTS teams (
+        id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        name       TEXT NOT NULL UNIQUE,
+        token_hash TEXT NOT NULL,
+        email      TEXT,
+        is_active  BOOLEAN NOT NULL DEFAULT true,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+
+    CREATE TABLE IF NOT EXISTS submissions (
+        id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        team_id            UUID NOT NULL REFERENCES teams(id),
+        strategy_name      TEXT,
+        entrypoint         TEXT,
+        class_name         TEXT,
+        gpu_required       BOOLEAN NOT NULL DEFAULT false,
+        estimated_vram_mb  INT,
+        zip_hash           TEXT NOT NULL,
+        requirements_hash  TEXT NOT NULL,
+        source_hash        TEXT NOT NULL,
+        zip_storage_key    TEXT NOT NULL,
+        status             TEXT NOT NULL DEFAULT 'SUBMITTED',
+        status_message     TEXT,
+        submitted_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+        build_started_at   TIMESTAMPTZ,
+        build_finished_at  TIMESTAMPTZ,
+        eval_started_at    TIMESTAMPTZ,
+        eval_finished_at   TIMESTAMPTZ,
+        build_attempts     INT NOT NULL DEFAULT 0,
+        eval_attempts      INT NOT NULL DEFAULT 0,
+        scenarios_total    INT NOT NULL DEFAULT 1,
+        image_ref          TEXT,
+        result_storage_key TEXT,
+        log_storage_key    TEXT,
+        k8s_eval_job_name  TEXT,
+        -- Kaniko/build pod logs on BUILD_FAILED. Eval logs continue to live in
+        -- submission_eval_artifacts.eval_log; this column is build-only.
+        build_log          TEXT
+    );
+
+    -- Idempotent forward-compat for existing clusters (column added after
+    -- initial CREATE TABLE was applied — same pattern as scores.controller_errors).
+    ALTER TABLE submissions ADD COLUMN IF NOT EXISTS build_log TEXT;
+
+    CREATE INDEX IF NOT EXISTS submissions_team_id_idx    ON submissions (team_id);
+    CREATE INDEX IF NOT EXISTS submissions_status_idx     ON submissions (status);
+    CREATE INDEX IF NOT EXISTS submissions_source_hash_idx ON submissions (team_id, source_hash, submitted_at);
+
+    CREATE TABLE IF NOT EXISTS submission_artifacts (
+        submission_id UUID PRIMARY KEY REFERENCES submissions(id) ON DELETE CASCADE,
+        zip_data      BYTEA NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS submission_eval_artifacts (
+        submission_id UUID NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+        scenario_id   TEXT NOT NULL,
+        result_json   JSONB NOT NULL,
+        eval_log      TEXT,
+        PRIMARY KEY (submission_id, scenario_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS scores (
+        id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        submission_id      UUID NOT NULL REFERENCES submissions(id),
+        team_id            UUID NOT NULL REFERENCES teams(id),
+        scenario_id        TEXT NOT NULL,
+        final_score        DOUBLE PRECISION NOT NULL,
+        fcas_revenue       DOUBLE PRECISION,
+        export_tariff      DOUBLE PRECISION,
+        import_tariff      DOUBLE PRECISION,
+        carbon_cost        DOUBLE PRECISION,
+        diesel_fuel_cost   DOUBLE PRECISION,
+        ramp_charge        DOUBLE PRECISION,
+        blackout_penalty   DOUBLE PRECISION,
+        overvoltage_charge DOUBLE PRECISION,
+        battery_wear       DOUBLE PRECISION,
+        peak_demand_charge DOUBLE PRECISION,
+        cost_score         DOUBLE PRECISION,
+        renewable_score    DOUBLE PRECISION,
+        stability_score    DOUBLE PRECISION,
+        reliability_score  DOUBLE PRECISION,
+        renewable_ratio    DOUBLE PRECISION,
+        unmet_demand_kwh   DOUBLE PRECISION,
+        grid_stability_sum DOUBLE PRECISION,
+        steps_completed    INT,
+        controller_errors  INT NOT NULL DEFAULT 0,
+        scored_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE (submission_id, scenario_id)
+    );
+    -- Idempotent forward-compat for existing clusters (schema was created
+    -- before this column existed).
+    ALTER TABLE scores ADD COLUMN IF NOT EXISTS controller_errors INT NOT NULL DEFAULT 0;
+
+    -- Single source of truth for scenario baselines, shared by the gateway
+    -- (/score, via _ensure_baselines) and the leaderboard view below. Update a
+    -- row here and both /score (within its cache TTL) and the leaderboard (on
+    -- next REFRESH) reflect it — no code edits, no view recreation.
+    CREATE TABLE IF NOT EXISTS scenario_baselines (
+        scenario_id  TEXT PRIMARY KEY,
+        naive_cost   DOUBLE PRECISION NOT NULL,
+        optimal_cost DOUBLE PRECISION NOT NULL,
+        updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+
+    -- Baselines keyed by the PUBLIC scenario id (the one the eval worker
+    -- records via `result["scenario_id"] = scenario_id`, see
+    -- eval_worker.py:430). Worker maps to the `_judging` variant at run
+    -- time, but the leaderboard joins on the public id, so the values
+    -- below are measured against the judging variant of each scenario.
+    --
+    -- Refresh on conflict — earlier deploys used ON CONFLICT DO NOTHING
+    -- which froze the baselines at v0 and broke normalisation when
+    -- scenarios were retuned (optimals scored ~145 instead of ~100).
+    INSERT INTO scenario_baselines (scenario_id, naive_cost, optimal_cost) VALUES
+        ('ai_grid_shock', 5761211.64, 1772024.0892028778),
+        ('ai_grid_shock_judging', 5761211.64, 1772024.0892028778),
+        ('cybersecurity_judging', 2838664.0, 1540000.0),
+        ('cybersecurity_sandbox', 2838664.0, 1540000.0),
+        ('duck_curve', 973333.8491999997, 849541.3165446176),
+        ('duck_curve_judging', 973333.8491999997, 849541.3165446176),
+        ('frequency_frenzy', 3327933.2525000013, 1320760.416934664),
+        ('frequency_frenzy_judging', 3327933.2525000013, 1320760.416934664),
+        ('melbourne_cold_winter', 3327933.2525000013, 1320760.416934664),
+        ('operators_mandate', 45262338.70447365, 28503217.65975602),
+        ('operators_mandate_judging', 45262338.70447365, 28503217.65975602),
+        ('gauntlet', 9937694.29, 2739445.04)
+    ON CONFLICT (scenario_id) DO UPDATE SET
+        naive_cost   = EXCLUDED.naive_cost,
+        optimal_cost = EXCLUDED.optimal_cost,
+        updated_at   = now();
+
+    CREATE MATERIALIZED VIEW IF NOT EXISTS leaderboard AS
+    WITH best_per_scenario AS (
+        SELECT DISTINCT ON (s.team_id, sc.scenario_id)
+            s.team_id,
+            sc.scenario_id,
+            sc.final_score AS raw_cost,
+            sc.cost_score,
+            sc.renewable_score,
+            sc.stability_score,
+            sc.reliability_score,
+            sc.scored_at,
+            GREATEST(0.0, LEAST(COALESCE(100.0 * (b.naive_cost - sc.final_score) / NULLIF(b.naive_cost - b.optimal_cost, 0), 0), 150.0)) AS normalized_score
+        FROM scores sc
+        JOIN submissions s ON s.id = sc.submission_id
+        LEFT JOIN scenario_baselines b ON b.scenario_id = sc.scenario_id
+        WHERE s.status = 'COMPLETED'
+        ORDER BY s.team_id, sc.scenario_id, sc.final_score ASC
+    ),
+    team_totals AS (
+        SELECT
+            team_id,
+            -- Gauntlet score is multiplied 3x relative to standard
+            -- scenarios. Phase 1 scenarios sum at 1x; the Gauntlet's
+            -- normalized points contribute three times before the team
+            -- total is computed.
+            COALESCE(SUM(normalized_score) FILTER (WHERE scenario_id != 'gauntlet'), 0) +
+            COALESCE(SUM(normalized_score) FILTER (WHERE scenario_id = 'gauntlet'), 0) * 3 AS final_score,
+            SUM(cost_score) AS cost_score,
+            SUM(renewable_score) AS renewable_score,
+            SUM(stability_score) AS stability_score,
+            SUM(reliability_score) AS reliability_score,
+            MAX(scored_at) AS scored_at,
+            COUNT(scenario_id) AS scenarios_scored
+        FROM best_per_scenario
+        GROUP BY team_id
+    )
+    SELECT
+        ROW_NUMBER() OVER (ORDER BY tt.final_score DESC NULLS LAST) AS rank,
+        t.name AS team_name,
+        tt.final_score,
+        tt.cost_score,
+        tt.renewable_score,
+        tt.stability_score,
+        tt.reliability_score,
+        tt.scored_at
+    FROM team_totals tt
+    JOIN teams t ON t.id = tt.team_id;
+
+    CREATE UNIQUE INDEX IF NOT EXISTS leaderboard_team_name_idx ON leaderboard (team_name);
+
+---
+# RabbitMQ definitions — exchanges, queues, bindings pre-declared
+# Loaded via RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS or definitions plugin
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rabbitmq-definitions
+  namespace: eval-platform
+data:
+  definitions.json: |
+    {
+      "vhosts": [{ "name": "/" }],
+      "exchanges": [
+        { "name": "eval.direct", "vhost": "/", "type": "direct", "durable": true, "auto_delete": false },
+        { "name": "eval.dlx",    "vhost": "/", "type": "direct", "durable": true, "auto_delete": false }
+      ],
+      "queues": [
+        { "name": "submission.build",          "vhost": "/", "durable": true, "auto_delete": false,
+          "arguments": { "x-dead-letter-exchange": "eval.dlx" } },
+        { "name": "submission.evaluate",       "vhost": "/", "durable": true, "auto_delete": false,
+          "arguments": { "x-dead-letter-exchange": "eval.dlx" } },
+        { "name": "submission.cleanup",        "vhost": "/", "durable": true, "auto_delete": false },
+        { "name": "submission.build.dead",     "vhost": "/", "durable": true, "auto_delete": false },
+        { "name": "submission.evaluate.dead",  "vhost": "/", "durable": true, "auto_delete": false }
+      ],
+      "bindings": [
+        { "source": "eval.direct", "vhost": "/", "destination": "submission.build",    "destination_type": "queue", "routing_key": "submission.build" },
+        { "source": "eval.direct", "vhost": "/", "destination": "submission.evaluate", "destination_type": "queue", "routing_key": "submission.evaluate" },
+        { "source": "eval.dlx",    "vhost": "/", "destination": "submission.build.dead",    "destination_type": "queue", "routing_key": "submission.build" },
+        { "source": "eval.dlx",    "vhost": "/", "destination": "submission.evaluate.dead", "destination_type": "queue", "routing_key": "submission.evaluate" }
+      ],
+      "users": [
+        { "name": "eval", "password": "CHANGE_ME", "tags": "" }
+      ],
+      "permissions": [
+        { "user": "eval", "vhost": "/", "configure": ".*", "write": ".*", "read": ".*" }
+      ]
+    }

@@ -1,0 +1,96 @@
+# ============================================================
+# Storage — PersistentVolumeClaims
+# ============================================================
+# All PVCs use the default StorageClass unless overridden.
+# In cloud (GKE/EKS/AKS) the default class provides dynamic provisioning.
+# On bare-metal, set storageClassName to your local-path provisioner.
+#
+# Dataset PVC uses ReadOnlyMany so it can be mounted across all eval pods.
+# All others use ReadWriteOnce (single node — use ReadWriteMany for HA).
+
+# ── PostgreSQL ────────────────────────────────────────────────────────────────
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-data
+  namespace: eval-platform
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+  # storageClassName: fast-ssd   # uncomment if you have a named class
+
+# ── RabbitMQ (one PVC per replica — handled by StatefulSet volumeClaimTemplates)
+# See rabbitmq StatefulSet in 06-services.yaml — uses volumeClaimTemplates
+
+# ── Container Registry ────────────────────────────────────────────────────────
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: registry-data
+  namespace: eval-platform
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi   # stores all dependency images + submission images
+
+# ── ResourceQuota + LimitRange for eval-jobs ─────────────────────────────────
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: eval-jobs-quota
+  namespace: eval-jobs
+spec:
+  hard:
+    pods:                       "50"
+    requests.cpu:               "100"
+    requests.memory:            "200Gi"
+    limits.cpu:                 "200"
+    limits.memory:              "400Gi"
+    requests.nvidia.com/gpu:    "8"
+    limits.nvidia.com/gpu:      "8"
+    persistentvolumeclaims:     "5"
+
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: eval-jobs-limits
+  namespace: eval-jobs
+spec:
+  limits:
+    - type: Container
+      default:
+        cpu:    "2"
+        memory: "4Gi"
+      defaultRequest:
+        cpu:    "500m"
+        memory: "128Mi"
+      max:
+        cpu:    "4"
+        memory: "16Gi"
+      min:
+        cpu:    "100m"
+        memory: "128Mi"
+
+# ── ResourceQuota for eval-platform namespace ─────────────────────────────────
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: eval-platform-quota
+  namespace: eval-platform
+spec:
+  hard:
+    pods:             "30"
+    requests.cpu:     "20"
+    requests.memory:  "40Gi"
+    limits.cpu:       "40"
+    limits.memory:    "80Gi"

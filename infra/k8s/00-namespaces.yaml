@@ -1,0 +1,31 @@
+# ============================================================
+# Namespaces
+# ============================================================
+# eval-platform : trusted infrastructure (gateway, workers, MQ, DB)
+# eval-jobs     : untrusted evaluation Jobs spawned per submission
+#
+# Keeping them in separate namespaces means:
+#   - NetworkPolicies can be scoped precisely
+#   - ResourceQuota can be applied independently
+#   - RBAC grants for workers are namespace-scoped (not cluster-wide)
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: eval-platform
+  labels:
+    app.kubernetes.io/part-of: eval-platform
+    env: production
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: eval-jobs
+  labels:
+    app.kubernetes.io/part-of: eval-platform
+    # This label lets NetworkPolicies reference this namespace by selector
+    purpose: untrusted-eval
+    # Allows Kaniko build jobs and eval jobs to run without restricted pod security
+    pod-security.kubernetes.io/enforce: privileged

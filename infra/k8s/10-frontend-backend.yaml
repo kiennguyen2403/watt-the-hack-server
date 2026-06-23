@@ -1,0 +1,95 @@
+# 10-frontend-backend.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: engine-api
+  namespace: eval-platform
+  labels:
+    app: engine-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: engine-api
+  template:
+    metadata:
+      labels:
+        app: engine-api
+    spec:
+      containers:
+      - name: engine-api
+        image: watt-the-hack-api:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8000
+        resources:
+          requests:
+            cpu: 200m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: engine-api
+  namespace: eval-platform
+spec:
+  ports:
+  - port: 80
+    targetPort: 8000
+  selector:
+    app: engine-api
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  namespace: eval-platform
+  labels:
+    app: frontend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: frontend
+  template:
+    metadata:
+      labels:
+        app: frontend
+    spec:
+      containers:
+      - name: frontend
+        image: watt-the-hack-frontend:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 3000
+        env:
+        # Next.js uses this to proxy API requests to the Python backend
+        - name: NEXT_PUBLIC_API_URL
+          value: "http://engine-api.eval-platform.svc.cluster.local"
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 250m
+            memory: 256Mi
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  namespace: eval-platform
+spec:
+  type: NodePort
+  ports:
+  - port: 80
+    targetPort: 3000
+    nodePort: 30080
+  selector:
+    app: frontend

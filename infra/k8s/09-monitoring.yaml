@@ -1,0 +1,66 @@
+# ============================================================
+# Monitoring — Prometheus scrape targets for eval-platform
+# Apply AFTER kube-prometheus-stack is installed.
+# ============================================================
+
+# ── ServiceMonitor: eval-gateway /metrics ────────────────────────────────────
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: eval-gateway
+  namespace: eval-platform
+  labels:
+    release: kube-prometheus   # must match prometheusSpec.serviceMonitorSelector
+spec:
+  selector:
+    matchLabels:
+      app: eval-gateway
+  namespaceSelector:
+    matchNames:
+      - eval-platform
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+
+# ── PodMonitor: build-worker + eval-worker (stdout logs via labels) ───────────
+# Workers don't expose HTTP — tracked via kube-state-metrics (restarts, status)
+# No PodMonitor needed; kube-state-metrics already covers Pod lifecycle.
+
+# ── RabbitMQ: built-in Prometheus plugin on port 15692 ───────────────────────
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq-prometheus
+  namespace: eval-platform
+  labels:
+    app: rabbitmq-prometheus
+spec:
+  selector:
+    app.kubernetes.io/name: rabbitmq
+  ports:
+    - name: prometheus
+      port: 15692
+      targetPort: 15692
+
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: rabbitmq
+  namespace: eval-platform
+  labels:
+    release: kube-prometheus
+spec:
+  selector:
+    matchLabels:
+      app: rabbitmq-prometheus
+  namespaceSelector:
+    matchNames:
+      - eval-platform
+  endpoints:
+    - port: prometheus
+      path: /metrics
+      interval: 15s
